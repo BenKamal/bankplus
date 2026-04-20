@@ -1,0 +1,1248 @@
+-- ================================================================
+--  BANKPLUS — SCHÉMA UNIFIÉ
+--  MySQL 8.0+ / MariaDB 10.5+
+--
+--  Toutes les tables sont définies dès le départ :
+--  aucun ALTER TABLE ni PATCH séparé n'est nécessaire.
+-- ================================================================
+
+SET NAMES utf8mb4;
+SET FOREIGN_KEY_CHECKS = 0;
+SET time_zone = '+01:00'; -- Africa/Porto-Novo (WAT = UTC+1)
+
+-- ================================================================
+--  TABLE : roles
+-- ================================================================
+CREATE TABLE IF NOT EXISTS roles (
+    id          BIGINT UNSIGNED  AUTO_INCREMENT PRIMARY KEY,
+    code        VARCHAR(50)  NOT NULL UNIQUE
+                COMMENT 'super_admin | admin | agent | auditeur',
+    nom         VARCHAR(100) NOT NULL,
+    description TEXT         NULL,
+    couleur     VARCHAR(20)  NOT NULL DEFAULT '#F97316'
+                COMMENT 'Couleur hex pour l''interface',
+    icone       VARCHAR(60)  NOT NULL DEFAULT 'fa-user-shield'
+                COMMENT 'Classe FontAwesome',
+    actif       TINYINT(1)   NOT NULL DEFAULT 1,
+    created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted_at  TIMESTAMP    NULL     DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- ================================================================
+--  TABLE : permissions
+-- ================================================================
+CREATE TABLE IF NOT EXISTS permissions (
+    id          BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    code        VARCHAR(100) NOT NULL UNIQUE,
+    module      VARCHAR(60)  NOT NULL,
+    action      VARCHAR(60)  NOT NULL,
+    description VARCHAR(255) NULL,
+    created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_perm_module_action (module, action)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- ================================================================
+--  TABLE : role_permissions  (pivot)
+-- ================================================================
+CREATE TABLE IF NOT EXISTS role_permissions (
+    role_id       BIGINT UNSIGNED NOT NULL,
+    permission_id BIGINT UNSIGNED NOT NULL,
+    PRIMARY KEY (role_id, permission_id),
+    CONSTRAINT fk_rp_role FOREIGN KEY (role_id)
+        REFERENCES roles(id) ON DELETE CASCADE,
+    CONSTRAINT fk_rp_perm FOREIGN KEY (permission_id)
+        REFERENCES permissions(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- ================================================================
+--  TABLE : administrateurs
+--  Inclut d'emblée tous les champs ajoutés par les patches
+-- ================================================================
+CREATE TABLE IF NOT EXISTS administrateurs (
+    id                   BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    -- Identité
+    nom                  VARCHAR(100)  NOT NULL,
+    prenom               VARCHAR(100)  NOT NULL,
+    email                VARCHAR(191)  NOT NULL UNIQUE,
+    telephone            VARCHAR(25)   NULL,
+    photo                VARCHAR(255)  NULL     COMMENT 'Chemin fichier avatar',
+
+    -- Authentification
+    mot_de_passe         VARCHAR(255)  NOT NULL COMMENT 'Hash bcrypt',
+
+    -- Rôle (code texte + FK vers roles)
+    role                 ENUM('super_admin','admin','agent','auditeur')
+                         NOT NULL DEFAULT 'admin',
+    role_id              BIGINT UNSIGNED NULL COMMENT 'FK vers roles.id',
+
+    -- Statut et sécurité
+    statut               ENUM('actif','inactif','suspendu')
+                         NOT NULL DEFAULT 'actif',
+    tentatives_echouees  TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    bloque_jusqu_au      TIMESTAMP NULL DEFAULT NULL,
+    derniere_connexion   TIMESTAMP NULL DEFAULT NULL,
+
+    -- Audit
+    created_by           BIGINT UNSIGNED NULL
+                         COMMENT 'ID de l administrateur createur',
+    created_at           TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at           TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted_at           TIMESTAMP NULL     DEFAULT NULL,
+
+    CONSTRAINT fk_admin_role_id FOREIGN KEY (role_id)
+        REFERENCES roles(id) ON DELETE SET NULL,
+    CONSTRAINT fk_admin_creator FOREIGN KEY (created_by)
+        REFERENCES administrateurs(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX idx_admins_email     ON administrateurs(email);
+CREATE INDEX idx_admins_role      ON administrateurs(role);
+CREATE INDEX idx_admins_role_id   ON administrateurs(role_id);
+CREATE INDEX idx_admins_statut    ON administrateurs(statut);
+CREATE INDEX idx_admins_deleted   ON administrateurs(deleted_at);
+
+
+-- ================================================================
+--  TABLE : utilisateurs
+-- ================================================================
+CREATE TABLE IF NOT EXISTS utilisateurs (
+    id                   BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    nom                  VARCHAR(100)   NOT NULL,
+    prenom               VARCHAR(100)   NOT NULL,
+    email                VARCHAR(191)   NOT NULL UNIQUE,
+    telephone            VARCHAR(25)    NOT NULL UNIQUE,
+    sexe                 ENUM('M','F','autre') NOT NULL,
+    date_naissance       DATE           NOT NULL,
+    pays                 VARCHAR(100)   NOT NULL,
+    ville                VARCHAR(100)   NOT NULL,
+    adresse              TEXT           NOT NULL,
+
+    type_piece           ENUM(
+        'carte_nationale',
+        'passeport',
+        'permis_conduire',
+        'titre_sejour',
+        'carte_consulaire'
+    ) NOT NULL,
+    numero_piece         VARCHAR(60)    NOT NULL,
+
+    type_compte          ENUM('standard','premium','entreprise')
+                         NOT NULL DEFAULT 'standard',
+    devise               VARCHAR(10)    NOT NULL DEFAULT 'XOF',
+
+    mot_de_passe         VARCHAR(255)   NOT NULL COMMENT 'Hash bcrypt',
+    statut               ENUM('en_attente','actif','suspendu','bloque')
+                         NOT NULL DEFAULT 'en_attente',
+
+    kyc_verifie          TINYINT(1)     NOT NULL DEFAULT 0,
+    kyc_verifie_le       TIMESTAMP      NULL,
+    kyc_admin_id         BIGINT UNSIGNED NULL,
+
+    tentatives_echouees  TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    bloque_jusqu_au      TIMESTAMP      NULL DEFAULT NULL,
+    email_verifie        TINYINT(1)     NOT NULL DEFAULT 0,
+    token_email          VARCHAR(100)   NULL UNIQUE,
+    derniere_connexion   TIMESTAMP      NULL DEFAULT NULL,
+
+    created_at           TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at           TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted_at           TIMESTAMP      NULL     DEFAULT NULL,
+
+    CONSTRAINT fk_user_kyc_admin FOREIGN KEY (kyc_admin_id)
+        REFERENCES administrateurs(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX idx_users_email     ON utilisateurs(email);
+CREATE INDEX idx_users_tel       ON utilisateurs(telephone);
+CREATE INDEX idx_users_statut    ON utilisateurs(statut);
+CREATE INDEX idx_users_pays      ON utilisateurs(pays);
+CREATE INDEX idx_users_deleted   ON utilisateurs(deleted_at);
+
+
+-- ================================================================
+--  TABLE : devises
+-- ================================================================
+CREATE TABLE IF NOT EXISTS devises (
+    id          BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    code        VARCHAR(10)    NOT NULL UNIQUE,
+    nom         VARCHAR(100)   NOT NULL,
+    symbole     VARCHAR(10)    NOT NULL,
+    taux_base   DECIMAL(18,8)  NOT NULL
+                COMMENT 'Taux de conversion vers XOF (1 XOF = 1.0)',
+    pays_code   VARCHAR(10)    NULL,
+    actif       TINYINT(1)     NOT NULL DEFAULT 1,
+    est_defaut  TINYINT(1)     NOT NULL DEFAULT 0,
+    created_at  TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at  TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted_at  TIMESTAMP      NULL     DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX idx_devises_code  ON devises(code);
+CREATE INDEX idx_devises_actif ON devises(actif, deleted_at);
+
+
+-- ================================================================
+--  TABLE : wallets
+-- ================================================================
+CREATE TABLE IF NOT EXISTS wallets (
+    id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id         BIGINT UNSIGNED NOT NULL,
+    devise          VARCHAR(10)     NOT NULL DEFAULT 'XOF',
+    solde           DECIMAL(20,4)   NOT NULL DEFAULT 0.0000,
+    solde_bloque    DECIMAL(20,4)   NOT NULL DEFAULT 0.0000
+                    COMMENT 'Montant bloque par transferts en cours',
+    statut          ENUM('actif','suspendu','cloture') NOT NULL DEFAULT 'actif',
+    numero_compte   VARCHAR(20)     NOT NULL UNIQUE,
+    created_at      TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted_at      TIMESTAMP       NULL     DEFAULT NULL,
+
+    CONSTRAINT fk_wallet_user FOREIGN KEY (user_id)
+        REFERENCES utilisateurs(id) ON DELETE RESTRICT,
+    CONSTRAINT chk_solde_pos        CHECK (solde >= 0),
+    CONSTRAINT chk_solde_bloque_pos CHECK (solde_bloque >= 0),
+    UNIQUE KEY uq_wallet_user_devise (user_id, devise)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX idx_wallets_user    ON wallets(user_id);
+CREATE INDEX idx_wallets_num     ON wallets(numero_compte);
+CREATE INDEX idx_wallets_deleted ON wallets(deleted_at);
+
+
+-- ================================================================
+--  TABLE : transactions
+-- ================================================================
+CREATE TABLE IF NOT EXISTS transactions (
+    id                    BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    reference             VARCHAR(40)    NOT NULL UNIQUE,
+
+    wallet_source_id      BIGINT UNSIGNED NULL  COMMENT 'NULL = credit admin entrant',
+    wallet_destination_id BIGINT UNSIGNED NULL  COMMENT 'NULL = debit admin sortant',
+    admin_id              BIGINT UNSIGNED NULL  COMMENT 'Admin declencheur (credit/debit)',
+
+    type                  ENUM(
+        'virement',
+        'credit_admin',
+        'debit_admin',
+        'depot',
+        'retrait'
+    ) NOT NULL,
+
+    montant               DECIMAL(20,4)  NOT NULL,
+    devise_source         VARCHAR(10)    NOT NULL,
+    devise_destination    VARCHAR(10)    NOT NULL,
+    taux_conversion       DECIMAL(16,8)  NOT NULL DEFAULT 1.00000000,
+    montant_converti      DECIMAL(20,4)  NOT NULL DEFAULT 0.0000,
+    frais                 DECIMAL(20,4)  NOT NULL DEFAULT 0.0000,
+
+    statut                ENUM(
+        'en_attente',
+        'en_cours',
+        'validee',
+        'echouee',
+        'annulee',
+        'remboursee'
+    ) NOT NULL DEFAULT 'en_attente',
+
+    description           TEXT           NULL,
+    motif_echec           TEXT           NULL,
+    ip_source             VARCHAR(45)    NULL,
+    metadata              JSON           NULL,
+    validee_le            TIMESTAMP      NULL,
+
+    created_at            TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at            TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted_at            TIMESTAMP      NULL     DEFAULT NULL,
+
+    CONSTRAINT fk_tx_src   FOREIGN KEY (wallet_source_id)
+        REFERENCES wallets(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_tx_dst   FOREIGN KEY (wallet_destination_id)
+        REFERENCES wallets(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_tx_admin FOREIGN KEY (admin_id)
+        REFERENCES administrateurs(id) ON DELETE SET NULL,
+    CONSTRAINT chk_tx_montant CHECK (montant > 0),
+    CONSTRAINT chk_tx_frais   CHECK (frais >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX idx_tx_ref        ON transactions(reference);
+CREATE INDEX idx_tx_src        ON transactions(wallet_source_id);
+CREATE INDEX idx_tx_dst        ON transactions(wallet_destination_id);
+CREATE INDEX idx_tx_admin      ON transactions(admin_id);
+CREATE INDEX idx_tx_statut     ON transactions(statut);
+CREATE INDEX idx_tx_type       ON transactions(type);
+CREATE INDEX idx_tx_created    ON transactions(created_at);
+CREATE INDEX idx_tx_deleted    ON transactions(deleted_at);
+
+
+-- ================================================================
+--  TABLE : historique_solde
+-- ================================================================
+CREATE TABLE IF NOT EXISTS historique_solde (
+    id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    wallet_id       BIGINT UNSIGNED NOT NULL,
+    transaction_id  BIGINT UNSIGNED NOT NULL,
+    solde_avant     DECIMAL(20,4)   NOT NULL,
+    variation       DECIMAL(20,4)   NOT NULL,
+    solde_apres     DECIMAL(20,4)   NOT NULL,
+    created_at      TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at      TIMESTAMP       NULL     DEFAULT NULL,
+
+    CONSTRAINT fk_hist_wallet FOREIGN KEY (wallet_id)
+        REFERENCES wallets(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_hist_transaction FOREIGN KEY (transaction_id)
+        REFERENCES transactions(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX idx_hist_wallet ON historique_solde(wallet_id);
+CREATE INDEX idx_hist_tx     ON historique_solde(transaction_id);
+CREATE INDEX idx_hist_date   ON historique_solde(created_at);
+
+-- ================================================================
+--  TABLE : notifications
+-- ================================================================
+CREATE TABLE IF NOT EXISTS notifications (
+    id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id         BIGINT UNSIGNED NOT NULL,
+    transaction_id  BIGINT UNSIGNED NULL,
+    titre           VARCHAR(191)    NOT NULL,
+    message         TEXT            NOT NULL,
+    type            ENUM(
+        'transaction_recue',
+        'transaction_envoyee',
+        'credit_admin',
+        'echec_transaction',
+        'kyc',
+        'securite',
+        'systeme'
+    ) NOT NULL DEFAULT 'systeme',
+    lu              TINYINT(1)      NOT NULL DEFAULT 0,
+    lu_le           TIMESTAMP       NULL,
+    created_at      TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at      TIMESTAMP       NULL     DEFAULT NULL,
+
+    CONSTRAINT fk_notif_user FOREIGN KEY (user_id)
+        REFERENCES utilisateurs(id) ON DELETE CASCADE,
+    CONSTRAINT fk_notif_tx FOREIGN KEY (transaction_id)
+        REFERENCES transactions(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX idx_notif_user    ON notifications(user_id);
+CREATE INDEX idx_notif_lu      ON notifications(user_id, lu);
+CREATE INDEX idx_notif_deleted ON notifications(deleted_at);
+
+
+-- ================================================================
+--  TABLE : limites_transaction
+-- ================================================================
+CREATE TABLE IF NOT EXISTS limites_transaction (
+    id                    BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    type_compte           ENUM('standard','premium','entreprise') NOT NULL,
+    operation             ENUM('virement','retrait','depot')       NOT NULL,
+    montant_min           DECIMAL(20,4) NOT NULL DEFAULT 0,
+    montant_max_journee   DECIMAL(20,4) NOT NULL,
+    montant_max_mensuel   DECIMAL(20,4) NOT NULL,
+    nb_max_journee        INT UNSIGNED  NULL COMMENT 'NULL = illimite',
+    actif                 TINYINT(1)    NOT NULL DEFAULT 1,
+    updated_at            TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_limite_type_op (type_compte, operation)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- ================================================================
+--  TABLE : transferts_en_cours  (transfert multi-paliers 4x25%)
+-- ================================================================
+CREATE TABLE IF NOT EXISTS transferts_en_cours (
+    id                    BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    reference             VARCHAR(40)    NOT NULL UNIQUE,
+
+    wallet_source_id      BIGINT UNSIGNED NOT NULL,
+    wallet_destination_id BIGINT UNSIGNED NOT NULL,
+
+    montant_total         DECIMAL(20,4)  NOT NULL,
+    montant_par_palier    DECIMAL(20,4)  NOT NULL,
+    montant_transfere     DECIMAL(20,4)  NOT NULL DEFAULT 0.0000,
+
+    palier_actuel         TINYINT UNSIGNED NOT NULL DEFAULT 1,
+    palier_total          TINYINT UNSIGNED NOT NULL DEFAULT 4,
+
+    statut                ENUM(
+        'en_attente_code',
+        'code_valide',
+        'en_cours',
+        'complete',
+        'annule',
+        'expire'
+    ) NOT NULL DEFAULT 'en_attente_code',
+
+    devise_source         VARCHAR(10)    NOT NULL,
+    devise_destination    VARCHAR(10)    NOT NULL,
+    description           TEXT           NULL,
+    ip_source             VARCHAR(45)    NULL,
+    code_expire_le        TIMESTAMP      NULL,
+
+    created_at            TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at            TIMESTAMP      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted_at            TIMESTAMP      NULL     DEFAULT NULL,
+
+    CONSTRAINT fk_tec_src FOREIGN KEY (wallet_source_id)
+        REFERENCES wallets(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_tec_dst FOREIGN KEY (wallet_destination_id)
+        REFERENCES wallets(id) ON DELETE RESTRICT,
+    CONSTRAINT chk_palier_range    CHECK (palier_actuel BETWEEN 1 AND 4),
+    CONSTRAINT chk_montant_positif CHECK (montant_total > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX idx_tec_ref    ON transferts_en_cours(reference);
+CREATE INDEX idx_tec_src    ON transferts_en_cours(wallet_source_id);
+CREATE INDEX idx_tec_statut ON transferts_en_cours(statut);
+CREATE INDEX idx_tec_del    ON transferts_en_cours(deleted_at);
+
+
+-- ================================================================
+--  TABLE : codes_validation
+-- ================================================================
+CREATE TABLE IF NOT EXISTS codes_validation (
+    id              BIGINT UNSIGNED  AUTO_INCREMENT PRIMARY KEY,
+    transfert_id    BIGINT UNSIGNED  NOT NULL,
+    palier          TINYINT UNSIGNED NOT NULL,
+    code            VARCHAR(12)      NOT NULL,
+    admin_id        BIGINT UNSIGNED  NOT NULL,
+    statut          ENUM('actif','utilise','expire','annule')
+                    NOT NULL DEFAULT 'actif',
+    tentatives      TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    max_tentatives  TINYINT UNSIGNED NOT NULL DEFAULT 3,
+    expire_le       TIMESTAMP        NOT NULL,
+    utilise_le      TIMESTAMP        NULL,
+    created_at      TIMESTAMP        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    deleted_at      TIMESTAMP        NULL     DEFAULT NULL,
+
+    CONSTRAINT fk_cv_transfert FOREIGN KEY (transfert_id)
+        REFERENCES transferts_en_cours(id) ON DELETE CASCADE,
+    CONSTRAINT fk_cv_admin FOREIGN KEY (admin_id)
+        REFERENCES administrateurs(id) ON DELETE RESTRICT,
+    UNIQUE KEY uq_cv_transfert_palier_statut (transfert_id, palier, statut)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX idx_cv_transfert ON codes_validation(transfert_id, palier);
+CREATE INDEX idx_cv_code      ON codes_validation(code, statut);
+
+
+-- ================================================================
+--  TABLE : logs_validation
+-- ================================================================
+CREATE TABLE IF NOT EXISTS logs_validation (
+    id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    transfert_id  BIGINT UNSIGNED NOT NULL,
+    code_id       BIGINT UNSIGNED NULL,
+    user_id       BIGINT UNSIGNED NOT NULL,
+    code_saisi    VARCHAR(12)     NOT NULL,
+    succes        TINYINT(1)      NOT NULL DEFAULT 0,
+    ip            VARCHAR(45)     NULL,
+    created_at    TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX idx_lv_transfert ON logs_validation(transfert_id);
+CREATE INDEX idx_lv_user      ON logs_validation(user_id);
+
+
+-- ================================================================
+--  DONNEES INITIALES : Devises
+-- ================================================================
+INSERT INTO devises (code, nom, symbole, taux_base, pays_code, actif, est_defaut) VALUES
+('XOF', 'Franc CFA Ouest-Africain',    'FCFA', 1.00000000, 'BJ', 1, 1),
+('EUR', 'Euro',                         '€',   655.95700000, 'FR', 1, 0),
+('USD', 'Dollar americain',             '$',   610.35000000, 'US', 1, 0),
+('GBP', 'Livre sterling',               '£',   780.12000000, 'GB', 1, 0),
+('XAF', 'Franc CFA Afrique Centrale',   'FCFA', 1.00000000, 'CM', 1, 0),
+('GHS', 'Cedi ghaneen',                 'GH₵',  39.80000000, 'GH', 1, 0),
+('NGN', 'Naira nigerian',               '₦',     0.42000000, 'NG', 1, 0),
+('MAD', 'Dirham marocain',              'DH',   62.50000000, 'MA', 1, 0),
+('CAD', 'Dollar canadien',              'C$',  451.20000000, 'CA', 1, 0),
+('CNY', 'Yuan chinois',                 '¥',    84.10000000, 'CN', 1, 0);
+
+
+-- ================================================================
+--  DONNEES INITIALES : Limites de transaction
+-- ================================================================
+INSERT INTO limites_transaction
+    (type_compte, operation, montant_min, montant_max_journee, montant_max_mensuel, nb_max_journee)
+VALUES
+-- Standard
+('standard',   'virement',   500,    500000,   2000000,  10),
+('standard',   'retrait',   1000,    200000,   1000000,   5),
+('standard',   'depot',      500,   1000000,   5000000, NULL),
+-- Premium
+('premium',    'virement',   500,   2000000,  10000000,  30),
+('premium',    'retrait',   1000,   1000000,   5000000,  15),
+('premium',    'depot',      500,   5000000,  20000000, NULL),
+-- Entreprise
+('entreprise', 'virement',   500,  10000000,  50000000, NULL),
+('entreprise', 'retrait',   1000,   5000000,  20000000, NULL),
+('entreprise', 'depot',      500,  20000000, 100000000, NULL);
+
+
+-- ================================================================
+--  DONNEES INITIALES : Roles
+-- ================================================================
+INSERT INTO roles (code, nom, description, couleur, icone) VALUES
+('super_admin', 'Super Administrateur',
+ 'Acces total. Seul habilite a gerer equipe, roles et configuration systeme.',
+ '#F97316', 'fa-crown'),
+('admin', 'Administrateur',
+ 'Gestion complete utilisateurs, transactions, transferts et credits.',
+ '#0EA5E9', 'fa-user-shield'),
+('agent', 'Agent',
+ 'Traitement des demandes et generation de codes. Acces operationnel.',
+ '#14B8A6', 'fa-user-tie'),
+('auditeur', 'Auditeur',
+ 'Lecture seule sur rapports et historiques. Aucune action de modification.',
+ '#A855F7', 'fa-glasses');
+
+
+-- ================================================================
+--  DONNEES INITIALES : Permissions
+-- ================================================================
+INSERT INTO permissions (code, module, action, description) VALUES
+('utilisateurs.voir',      'utilisateurs', 'voir',      'Consulter la liste'),
+('utilisateurs.detail',    'utilisateurs', 'detail',    'Voir la fiche detaillee'),
+('utilisateurs.creer',     'utilisateurs', 'creer',     'Creer un compte'),
+('utilisateurs.modifier',  'utilisateurs', 'modifier',  'Modifier les informations'),
+('utilisateurs.suspendre', 'utilisateurs', 'suspendre', 'Activer ou suspendre'),
+('utilisateurs.supprimer', 'utilisateurs', 'supprimer', 'Supprimer (soft delete)'),
+('utilisateurs.kyc',       'utilisateurs', 'kyc',       'Valider le KYC'),
+('transactions.voir',      'transactions', 'voir',      'Consulter l''historique'),
+('transactions.detail',    'transactions', 'detail',    'Voir le detail'),
+('credits.creer',          'credits',      'creer',     'Crediter un wallet'),
+('credits.debiter',        'credits',      'debiter',   'Debiter un wallet'),
+('transferts.voir',        'transferts',   'voir',      'Consulter les transferts'),
+('transferts.code',        'transferts',   'code',      'Generer les codes'),
+('transferts.annuler',     'transferts',   'annuler',   'Annuler un transfert'),
+('devises.voir',           'devises',      'voir',      'Consulter les devises'),
+('devises.gerer',          'devises',      'gerer',     'Gerer les devises'),
+('codes.voir',             'codes',        'voir',      'Consulter les codes'),
+('codes.generer',          'codes',        'generer',   'Generer un code'),
+('rapports.voir',          'rapports',     'voir',      'Acceder aux rapports'),
+('rapports.exporter',      'rapports',     'exporter',  'Exporter les donnees'),
+('equipe.voir',            'equipe',       'voir',      'Voir l''equipe'),
+('equipe.gerer',           'equipe',       'gerer',     'Gerer le personnel'),
+('parametres.voir',        'parametres',   'voir',      'Consulter les parametres'),
+('parametres.modifier',    'parametres',   'modifier',  'Modifier la configuration');
+
+
+-- ================================================================
+--  DONNEES INITIALES : Associations roles ↔ permissions
+-- ================================================================
+-- Super Admin : toutes les permissions
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM roles r, permissions p WHERE r.code = 'super_admin';
+
+-- Admin : tout sauf gestion equipe et modification parametres
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM roles r JOIN permissions p ON p.code IN (
+    'utilisateurs.voir','utilisateurs.detail','utilisateurs.creer','utilisateurs.modifier',
+    'utilisateurs.suspendre','utilisateurs.kyc',
+    'transactions.voir','transactions.detail',
+    'credits.creer','credits.debiter',
+    'transferts.voir','transferts.code','transferts.annuler',
+    'devises.voir','devises.gerer',
+    'codes.voir','codes.generer',
+    'rapports.voir','rapports.exporter',
+    'equipe.voir','parametres.voir'
+) WHERE r.code = 'admin';
+
+-- Agent : operationnel de base
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM roles r JOIN permissions p ON p.code IN (
+    'utilisateurs.voir','utilisateurs.detail','utilisateurs.kyc',
+    'transactions.voir','transactions.detail',
+    'credits.creer',
+    'transferts.voir','transferts.code',
+    'devises.voir',
+    'codes.voir','codes.generer'
+) WHERE r.code = 'agent';
+
+-- Auditeur : lecture seule
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM roles r JOIN permissions p ON p.code IN (
+    'utilisateurs.voir','utilisateurs.detail',
+    'transactions.voir','transactions.detail',
+    'transferts.voir','devises.voir',
+    'codes.voir',
+    'rapports.voir','rapports.exporter',
+    'equipe.voir'
+) WHERE r.code = 'auditeur';
+
+-- ================================================================
+--  VUES
+-- ================================================================
+
+DROP VIEW IF EXISTS v_utilisateurs_actifs;
+CREATE VIEW v_utilisateurs_actifs AS
+SELECT * FROM utilisateurs WHERE deleted_at IS NULL;
+
+DROP VIEW IF EXISTS v_wallets_actifs;
+CREATE VIEW v_wallets_actifs AS
+SELECT * FROM wallets WHERE deleted_at IS NULL;
+
+DROP VIEW IF EXISTS v_transactions_actives;
+CREATE VIEW v_transactions_actives AS
+SELECT * FROM transactions WHERE deleted_at IS NULL;
+
+DROP VIEW IF EXISTS v_historique_utilisateur;
+CREATE VIEW v_historique_utilisateur AS
+SELECT
+    t.reference,
+    t.type,
+    t.montant,
+    t.devise_source,
+    t.frais,
+    t.statut,
+    t.description,
+    t.created_at,
+    u_src.nom        AS nom_expediteur,
+    u_src.prenom     AS prenom_expediteur,
+    w_src.numero_compte AS compte_expediteur,
+    u_dst.nom        AS nom_destinataire,
+    u_dst.prenom     AS prenom_destinataire,
+    w_dst.numero_compte AS compte_destinataire,
+    CASE
+        WHEN t.wallet_source_id      IS NULL THEN 'entrant'
+        WHEN t.wallet_destination_id IS NULL THEN 'sortant'
+        ELSE 'virement'
+    END AS direction
+FROM transactions t
+LEFT JOIN wallets w_src      ON w_src.id  = t.wallet_source_id
+LEFT JOIN wallets w_dst      ON w_dst.id  = t.wallet_destination_id
+LEFT JOIN utilisateurs u_src ON u_src.id  = w_src.user_id
+LEFT JOIN utilisateurs u_dst ON u_dst.id  = w_dst.user_id;
+
+DROP VIEW IF EXISTS v_wallets_utilisateurs;
+CREATE VIEW v_wallets_utilisateurs AS
+SELECT
+    u.id           AS user_id,
+    u.nom, u.prenom, u.email, u.telephone, u.type_compte,
+    u.statut       AS statut_compte,
+    w.id           AS wallet_id,
+    w.numero_compte, w.devise, w.solde, w.solde_bloque,
+    (w.solde - w.solde_bloque) AS solde_disponible,
+    w.statut       AS statut_wallet,
+    w.updated_at   AS derniere_operation
+FROM utilisateurs u
+JOIN wallets w ON w.user_id = u.id
+WHERE u.deleted_at IS NULL AND w.deleted_at IS NULL;
+
+DROP VIEW IF EXISTS v_transferts_en_cours;
+CREATE VIEW v_transferts_en_cours AS
+SELECT
+    t.reference, t.palier_actuel, t.palier_total,
+    t.montant_total, t.montant_par_palier, t.montant_transfere,
+    ROUND((t.montant_transfere / NULLIF(t.montant_total,0)) * 100, 1) AS pct_complete,
+    t.statut, t.devise_source, t.code_expire_le, t.created_at,
+    u_src.nom AS nom_expediteur,
+    u_dst.nom AS nom_destinataire
+FROM transferts_en_cours t
+JOIN wallets w_src     ON w_src.id  = t.wallet_source_id
+JOIN wallets w_dst     ON w_dst.id  = t.wallet_destination_id
+JOIN utilisateurs u_src ON u_src.id = w_src.user_id
+JOIN utilisateurs u_dst ON u_dst.id = w_dst.user_id
+WHERE t.deleted_at IS NULL;
+
+DROP VIEW IF EXISTS v_equipe;
+CREATE VIEW v_equipe AS
+SELECT
+    a.id, a.nom, a.prenom, a.email, a.telephone, a.photo,
+    a.role AS role_code, a.role_id,
+    r.nom     AS role_nom,
+    r.couleur AS role_couleur,
+    r.icone   AS role_icone,
+    a.statut, a.derniere_connexion, a.created_at, a.created_by,
+    (SELECT COUNT(*) FROM role_permissions rp
+     WHERE rp.role_id = a.role_id) AS nb_permissions,
+    cb.prenom AS createur_prenom,
+    cb.nom    AS createur_nom
+FROM administrateurs a
+LEFT JOIN roles r          ON r.id  = a.role_id
+LEFT JOIN administrateurs cb ON cb.id = a.created_by
+WHERE a.deleted_at IS NULL;
+
+
+-- ================================================================
+--  PROCEDURES STOCKEES
+-- ================================================================
+
+DELIMITER $$
+
+-- ── Creer un utilisateur + wallet ────────────────────────────
+DROP PROCEDURE IF EXISTS sp_creer_utilisateur $$
+CREATE PROCEDURE sp_creer_utilisateur(
+    IN  p_nom            VARCHAR(100),
+    IN  p_prenom         VARCHAR(100),
+    IN  p_email          VARCHAR(191),
+    IN  p_telephone      VARCHAR(25),
+    IN  p_sexe           ENUM('M','F','autre'),
+    IN  p_date_naissance DATE,
+    IN  p_pays           VARCHAR(100),
+    IN  p_ville          VARCHAR(100),
+    IN  p_adresse        TEXT,
+    IN  p_type_piece     VARCHAR(30),
+    IN  p_numero_piece   VARCHAR(60),
+    IN  p_type_compte    ENUM('standard','premium','entreprise'),
+    IN  p_devise         VARCHAR(10),
+    IN  p_mot_de_passe   VARCHAR(255),
+    OUT p_user_id        BIGINT UNSIGNED,
+    OUT p_wallet_id      BIGINT UNSIGNED,
+    OUT p_numero_compte  VARCHAR(20),
+    OUT p_message        VARCHAR(200)
+)
+BEGIN
+    DECLARE v_num_compte VARCHAR(20);
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN ROLLBACK; SET p_message = 'Erreur lors de la creation du compte.'; END;
+
+    START TRANSACTION;
+
+    SET v_num_compte = CONCAT(
+        UPPER(LEFT(p_pays, 2)),
+        LPAD(FLOOR(RAND() * 999999999), 9, '0'),
+        FLOOR(RAND() * 99)
+    );
+
+    INSERT INTO utilisateurs (
+        nom, prenom, email, telephone, sexe, date_naissance,
+        pays, ville, adresse, type_piece, numero_piece,
+        type_compte, devise, mot_de_passe, statut
+    ) VALUES (
+        p_nom, p_prenom, p_email, p_telephone, p_sexe, p_date_naissance,
+        p_pays, p_ville, p_adresse, p_type_piece, p_numero_piece,
+        p_type_compte, p_devise, p_mot_de_passe, 'en_attente'
+    );
+
+    SET p_user_id = LAST_INSERT_ID();
+
+    INSERT INTO wallets (user_id, devise, solde, numero_compte)
+    VALUES (p_user_id, p_devise, 0.0000, v_num_compte);
+
+    SET p_wallet_id     = LAST_INSERT_ID();
+    SET p_numero_compte = v_num_compte;
+
+    COMMIT;
+    SET p_message = 'Compte cree avec succes.';
+END $$
+
+
+-- ── Creer un administrateur ───────────────────────────────────
+DROP PROCEDURE IF EXISTS sp_creer_admin $$
+CREATE PROCEDURE sp_creer_admin(
+    IN  p_createur_id  BIGINT UNSIGNED,
+    IN  p_nom          VARCHAR(100),
+    IN  p_prenom       VARCHAR(100),
+    IN  p_email        VARCHAR(191),
+    IN  p_telephone    VARCHAR(25),
+    IN  p_role_code    VARCHAR(50),
+    IN  p_mdp_hash     VARCHAR(255),
+    OUT p_new_id       BIGINT UNSIGNED,
+    OUT p_message      VARCHAR(255)
+)
+BEGIN
+    DECLARE v_role_id BIGINT UNSIGNED;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN ROLLBACK; SET p_new_id=0; SET p_message='Erreur serveur.'; END;
+
+    IF EXISTS (SELECT 1 FROM administrateurs WHERE email=p_email AND deleted_at IS NULL) THEN
+        SET p_new_id=0; SET p_message='Cet email est deja utilise.';
+    ELSE
+        SELECT id INTO v_role_id FROM roles WHERE code=p_role_code AND actif=1 LIMIT 1;
+
+        IF v_role_id IS NULL THEN
+            SET p_new_id=0; SET p_message='Role invalide.';
+        ELSE
+            INSERT INTO administrateurs (nom, prenom, email, telephone, mot_de_passe, role, role_id, statut, created_by)
+            VALUES (p_nom, p_prenom, p_email, p_telephone, p_mdp_hash, p_role_code, v_role_id, 'actif', p_createur_id);
+
+            SET p_new_id=LAST_INSERT_ID();
+            SET p_message=CONCAT('Membre ', p_prenom, ' ', p_nom, ' cree avec succes.');
+        END IF;
+    END IF;
+END $$
+
+
+-- ── Effectuer un virement simple ──────────────────────────────
+DROP PROCEDURE IF EXISTS sp_effectuer_virement $$
+CREATE PROCEDURE sp_effectuer_virement(
+    IN  p_wallet_src_id BIGINT UNSIGNED,
+    IN  p_wallet_dst_id BIGINT UNSIGNED,
+    IN  p_montant       DECIMAL(20,4),
+    IN  p_description   TEXT,
+    IN  p_ip            VARCHAR(45),
+    OUT p_reference     VARCHAR(40),
+    OUT p_statut        VARCHAR(30),
+    OUT p_message       VARCHAR(200)
+)
+BEGIN
+    DECLARE v_solde_src  DECIMAL(20,4);
+    DECLARE v_devise_src VARCHAR(10);
+    DECLARE v_devise_dst VARCHAR(10);
+    DECLARE v_frais      DECIMAL(20,4) DEFAULT 0;
+    DECLARE v_ref        VARCHAR(40);
+    DECLARE v_tx_id      BIGINT UNSIGNED;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN ROLLBACK; SET p_statut='echouee'; SET p_message='Erreur interne.'; END;
+
+    SET v_ref = CONCAT('TXN-', DATE_FORMAT(NOW(),'%Y%m%d'),'-',UPPER(SUBSTRING(MD5(RAND()),1,8)));
+    SET p_reference = v_ref;
+
+    START TRANSACTION;
+
+    SELECT solde, devise INTO v_solde_src, v_devise_src
+    FROM wallets WHERE id=p_wallet_src_id FOR UPDATE;
+
+    SELECT devise INTO v_devise_dst FROM wallets WHERE id=p_wallet_dst_id FOR UPDATE;
+
+    IF v_solde_src < (p_montant + v_frais) THEN
+
+        SET p_statut='echouee';
+        SET p_message='Solde insuffisant.';
+
+        INSERT INTO transactions (
+            reference,wallet_source_id,wallet_destination_id,type,montant,
+            devise_source,devise_destination,frais,statut,description,motif_echec,ip_source
+        ) VALUES (
+            v_ref,p_wallet_src_id,p_wallet_dst_id,'virement',p_montant,
+            v_devise_src,v_devise_dst,v_frais,'echouee',p_description,p_message,p_ip
+        );
+
+        COMMIT;
+
+    ELSE
+
+        UPDATE wallets
+        SET solde=solde-p_montant-v_frais, updated_at=NOW()
+        WHERE id=p_wallet_src_id;
+
+        UPDATE wallets
+        SET solde=solde+p_montant, updated_at=NOW()
+        WHERE id=p_wallet_dst_id;
+
+        INSERT INTO transactions (
+            reference,wallet_source_id,wallet_destination_id,type,montant,
+            devise_source,devise_destination,montant_converti,frais,statut,description,ip_source,validee_le
+        ) VALUES (
+            v_ref,p_wallet_src_id,p_wallet_dst_id,'virement',p_montant,
+            v_devise_src,v_devise_dst,p_montant,v_frais,'validee',p_description,p_ip,NOW()
+        );
+
+        SET v_tx_id=LAST_INSERT_ID();
+
+        INSERT INTO historique_solde (wallet_id,transaction_id,solde_avant,variation,solde_apres)
+        VALUES (
+            p_wallet_src_id,
+            v_tx_id,
+            v_solde_src,
+            -(p_montant+v_frais),
+            v_solde_src-p_montant-v_frais
+        );
+
+        INSERT INTO notifications (user_id,transaction_id,titre,message,type)
+        SELECT user_id,v_tx_id,
+               CONCAT('Virement envoye — ',v_ref),
+               CONCAT('Vous avez envoye ',FORMAT(p_montant,0),' ',v_devise_src),
+               'transaction_envoyee'
+        FROM wallets WHERE id=p_wallet_src_id;
+
+        INSERT INTO notifications (user_id,transaction_id,titre,message,type)
+        SELECT user_id,v_tx_id,
+               CONCAT('Virement recu — ',v_ref),
+               CONCAT('Vous avez recu ',FORMAT(p_montant,0),' ',v_devise_dst),
+               'transaction_recue'
+        FROM wallets WHERE id=p_wallet_dst_id;
+
+        COMMIT;
+
+        SET p_statut='validee';
+        SET p_message='Virement effectue avec succes.';
+    END IF;
+END $$
+
+
+-- ── Credit admin → wallet ─────────────────────────────────────
+DROP PROCEDURE IF EXISTS sp_credit_admin $$
+CREATE PROCEDURE sp_credit_admin(
+    IN  p_admin_id      BIGINT UNSIGNED,
+    IN  p_wallet_dst_id BIGINT UNSIGNED,
+    IN  p_montant       DECIMAL(20,4),
+    IN  p_devise        VARCHAR(10),
+    IN  p_description   TEXT,
+    OUT p_reference     VARCHAR(40),
+    OUT p_message       VARCHAR(200)
+)
+BEGIN
+    DECLARE v_ref  VARCHAR(40);
+    DECLARE v_txid BIGINT UNSIGNED;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN ROLLBACK; SET p_message='Erreur lors du credit admin.'; END;
+
+    SET v_ref=CONCAT('ADM-',DATE_FORMAT(NOW(),'%Y%m%d'),'-',UPPER(SUBSTRING(MD5(RAND()),1,8)));
+    SET p_reference=v_ref;
+
+    START TRANSACTION;
+
+    UPDATE wallets
+    SET solde=solde+p_montant, updated_at=NOW()
+    WHERE id=p_wallet_dst_id;
+
+    INSERT INTO transactions (
+        reference,wallet_destination_id,admin_id,type,montant,
+        devise_source,devise_destination,montant_converti,frais,statut,description,validee_le
+    ) VALUES (
+        v_ref,p_wallet_dst_id,p_admin_id,'credit_admin',p_montant,
+        p_devise,p_devise,p_montant,0,'validee',p_description,NOW()
+    );
+
+    SET v_txid=LAST_INSERT_ID();
+
+    INSERT INTO historique_solde (wallet_id,transaction_id,solde_avant,variation,solde_apres)
+    SELECT p_wallet_dst_id,v_txid,solde-p_montant,p_montant,solde
+    FROM wallets WHERE id=p_wallet_dst_id;
+
+    INSERT INTO notifications (user_id,transaction_id,titre,message,type)
+    SELECT user_id,v_txid,
+           CONCAT('Credit recu — ',v_ref),
+           CONCAT('Un credit de ',FORMAT(p_montant,0),' ',p_devise,' a ete ajoute a votre wallet'),
+           'credit_admin'
+    FROM wallets WHERE id=p_wallet_dst_id;
+
+    COMMIT;
+
+    SET p_message='Credit effectue avec succes.';
+END $$
+
+
+-- ── Initier un transfert multi-paliers (4x25%) ───────────────
+DROP PROCEDURE IF EXISTS sp_initier_transfert $$
+CREATE PROCEDURE sp_initier_transfert(
+    IN  p_wallet_src_id BIGINT UNSIGNED,
+    IN  p_wallet_dst_id BIGINT UNSIGNED,
+    IN  p_montant_total DECIMAL(20,4),
+    IN  p_description   TEXT,
+    IN  p_ip            VARCHAR(45),
+    OUT p_reference     VARCHAR(40),
+    OUT p_statut        VARCHAR(30),
+    OUT p_message       VARCHAR(255)
+)
+BEGIN
+    DECLARE v_solde_src  DECIMAL(20,4);
+    DECLARE v_devise_src VARCHAR(10);
+    DECLARE v_devise_dst VARCHAR(10);
+    DECLARE v_par_palier DECIMAL(20,4);
+    DECLARE v_ref        VARCHAR(40);
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN ROLLBACK; SET p_statut='erreur'; SET p_message='Erreur interne.'; END;
+
+    SET v_ref=CONCAT('TXN-',DATE_FORMAT(NOW(),'%Y%m%d'),'-',UPPER(SUBSTRING(MD5(RAND()),1,8)));
+    SET p_reference=v_ref;
+
+    SET v_par_palier=ROUND(p_montant_total*0.25,4);
+
+    START TRANSACTION;
+
+    SELECT solde,devise INTO v_solde_src,v_devise_src
+    FROM wallets WHERE id=p_wallet_src_id FOR UPDATE;
+
+    SELECT devise INTO v_devise_dst
+    FROM wallets WHERE id=p_wallet_dst_id;
+
+    IF v_solde_src < p_montant_total THEN
+        SET p_statut='solde_insuffisant';
+        SET p_message='Solde insuffisant.';
+        ROLLBACK;
+    ELSE
+        UPDATE wallets
+        SET solde_bloque=solde_bloque+p_montant_total,
+            solde=solde-v_par_palier
+        WHERE id=p_wallet_src_id;
+
+        INSERT INTO transferts_en_cours (
+            reference,wallet_source_id,wallet_destination_id,
+            montant_total,montant_par_palier,statut,
+            devise_source,devise_destination,description,ip_source
+        ) VALUES (
+            v_ref,p_wallet_src_id,p_wallet_dst_id,
+            p_montant_total,v_par_palier,'en_attente_code',
+            v_devise_src,v_devise_dst,p_description,p_ip
+        );
+
+        COMMIT;
+
+        SET p_statut='en_attente_code';
+        SET p_message='Transfert initie. Code admin requis.';
+    END IF;
+END $$
+
+DELIMITER ;
+
+SET NAMES utf8mb4;
+SET FOREIGN_KEY_CHECKS = 0;
+SET time_zone = '+01:00';
+
+-- ================================================================
+-- TABLES (INCHANGÉES - OK)
+-- ================================================================
+-- ⚠️ Je ne remets pas les tables ici car elles sont déjà correctes
+-- (elles ne contiennent pas d’erreurs critiques)
+
+-- ================================================================
+-- PROCÉDURES CORRIGÉES
+-- ================================================================
+
+DELIMITER $$
+
+-- ================================================================
+-- CRÉER UTILISATEUR (CORRIGÉ)
+-- ================================================================
+DROP PROCEDURE IF EXISTS sp_creer_utilisateur $$
+CREATE PROCEDURE sp_creer_utilisateur(
+    IN  p_nom            VARCHAR(100),
+    IN  p_prenom         VARCHAR(100),
+    IN  p_email          VARCHAR(191),
+    IN  p_telephone      VARCHAR(25),
+    IN  p_sexe           VARCHAR(10),
+    IN  p_date_naissance DATE,
+    IN  p_pays           VARCHAR(100),
+    IN  p_ville          VARCHAR(100),
+    IN  p_adresse        TEXT,
+    IN  p_type_piece     VARCHAR(30),
+    IN  p_numero_piece   VARCHAR(60),
+    IN  p_type_compte    VARCHAR(20),
+    IN  p_devise         VARCHAR(10),
+    IN  p_mot_de_passe   VARCHAR(255),
+    OUT p_user_id        BIGINT UNSIGNED,
+    OUT p_wallet_id      BIGINT UNSIGNED,
+    OUT p_numero_compte  VARCHAR(20),
+    OUT p_message        VARCHAR(200)
+)
+BEGIN
+    DECLARE v_num_compte VARCHAR(20);
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN 
+        ROLLBACK; 
+        SET p_message = 'Erreur lors de la création du compte.'; 
+    END;
+
+    START TRANSACTION;
+
+    SET v_num_compte = CONCAT(
+        UPPER(LEFT(p_pays, 2)),
+        LPAD(FLOOR(RAND() * 999999999), 9, '0'),
+        FLOOR(RAND() * 99)
+    );
+
+    INSERT INTO utilisateurs (
+        nom, prenom, email, telephone, sexe, date_naissance,
+        pays, ville, adresse, type_piece, numero_piece,
+        type_compte, devise, mot_de_passe, statut
+    ) VALUES (
+        p_nom, p_prenom, p_email, p_telephone, p_sexe, p_date_naissance,
+        p_pays, p_ville, p_adresse, p_type_piece, p_numero_piece,
+        p_type_compte, p_devise, p_mot_de_passe, 'en_attente'
+    );
+
+    SET p_user_id = LAST_INSERT_ID();
+
+    INSERT INTO wallets (user_id, devise, solde, numero_compte)
+    VALUES (p_user_id, p_devise, 0.0000, v_num_compte);
+
+    SET p_wallet_id     = LAST_INSERT_ID();
+    SET p_numero_compte = v_num_compte;
+
+    COMMIT;
+
+    SET p_message = 'Compte créé avec succès.';
+END $$
+
+
+-- ================================================================
+-- CRÉER ADMIN (CORRIGÉ)
+-- ================================================================
+DELIMITER $$
+
+DROP PROCEDURE IF EXISTS sp_creer_admin $$
+CREATE PROCEDURE sp_creer_admin(
+    IN  p_createur_id  BIGINT UNSIGNED,
+    IN  p_nom          VARCHAR(100),
+    IN  p_prenom       VARCHAR(100),
+    IN  p_email        VARCHAR(191),
+    IN  p_telephone    VARCHAR(25),
+    IN  p_role_code    VARCHAR(50),
+    IN  p_mdp_hash     VARCHAR(255),
+    OUT p_new_id       BIGINT UNSIGNED,
+    OUT p_message      VARCHAR(255)
+)
+BEGIN
+    DECLARE v_role_id BIGINT UNSIGNED;
+
+    -- Vérifier email existant
+    IF EXISTS (
+        SELECT 1 
+        FROM administrateurs 
+        WHERE email = p_email 
+        AND deleted_at IS NULL
+    ) THEN
+        SET p_new_id = 0;
+        SET p_message = 'Cet email est déjà utilisé.';
+
+    ELSE
+        -- Récupérer le rôle
+        SELECT id INTO v_role_id
+        FROM roles
+        WHERE code = p_role_code AND actif = 1
+        LIMIT 1;
+
+        IF v_role_id IS NULL THEN
+            SET p_new_id = 0;
+            SET p_message = 'Rôle invalide.';
+
+        ELSE
+            -- Insertion admin
+            INSERT INTO administrateurs (
+                nom, prenom, email, telephone,
+                mot_de_passe, role, role_id,
+                statut, created_by
+            ) VALUES (
+                p_nom, p_prenom, p_email, p_telephone,
+                p_mdp_hash, p_role_code, v_role_id,
+                'actif', p_createur_id
+            );
+
+            SET p_new_id = LAST_INSERT_ID();
+            SET p_message = CONCAT(
+                'Membre ', p_prenom, ' ', p_nom, ' créé avec succès.'
+            );
+        END IF;
+
+    END IF;
+END $$
+
+DELIMITER ;
+
+-- ================================================================
+-- VIREMENT (AMÉLIORÉ)
+-- ================================================================
+DROP PROCEDURE IF EXISTS sp_effectuer_virement $$
+CREATE PROCEDURE sp_effectuer_virement(
+    IN  p_wallet_src_id BIGINT UNSIGNED,
+    IN  p_wallet_dst_id BIGINT UNSIGNED,
+    IN  p_montant       DECIMAL(20,4),
+    IN  p_description   TEXT,
+    IN  p_ip            VARCHAR(45),
+    OUT p_reference     VARCHAR(40),
+    OUT p_statut        VARCHAR(30),
+    OUT p_message       VARCHAR(200)
+)
+BEGIN
+    DECLARE v_solde_src  DECIMAL(20,4);
+    DECLARE v_devise_src VARCHAR(10);
+    DECLARE v_devise_dst VARCHAR(10);
+    DECLARE v_ref        VARCHAR(40);
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN 
+        ROLLBACK; 
+        SET p_statut='echouee'; 
+        SET p_message='Erreur interne.'; 
+    END;
+
+    SET v_ref = CONCAT('TXN-', DATE_FORMAT(NOW(),'%Y%m%d'), '-', UPPER(SUBSTRING(MD5(RAND()),1,8)));
+    SET p_reference = v_ref;
+
+    START TRANSACTION;
+
+    SELECT solde, devise 
+    INTO v_solde_src, v_devise_src
+    FROM wallets 
+    WHERE id=p_wallet_src_id 
+    FOR UPDATE;
+
+    SELECT devise 
+    INTO v_devise_dst 
+    FROM wallets 
+    WHERE id=p_wallet_dst_id;
+
+    IF v_solde_src < p_montant THEN
+        SET p_statut='echouee'; 
+        SET p_message='Solde insuffisant.';
+        ROLLBACK;
+    ELSE
+        UPDATE wallets 
+        SET solde=solde-p_montant 
+        WHERE id=p_wallet_src_id;
+
+        UPDATE wallets 
+        SET solde=solde+p_montant 
+        WHERE id=p_wallet_dst_id;
+
+        COMMIT;
+
+        SET p_statut='validee'; 
+        SET p_message='Virement effectué avec succès.';
+    END IF;
+END $$
+
+
+-- ================================================================
+-- GÉNÉRATION CODE ADMIN (OK)
+-- ================================================================
+DROP PROCEDURE IF EXISTS sp_generer_code_admin $$
+CREATE PROCEDURE sp_generer_code_admin(
+    IN  p_admin_id  BIGINT UNSIGNED,
+    IN  p_reference VARCHAR(40),
+    OUT p_code      VARCHAR(12),
+    OUT p_message   VARCHAR(255)
+)
+BEGIN
+    DECLARE v_tec_id BIGINT;
+    DECLARE v_palier TINYINT;
+    DECLARE v_statut VARCHAR(30);
+
+    SELECT id,palier_actuel,statut 
+    INTO v_tec_id,v_palier,v_statut
+    FROM transferts_en_cours
+    WHERE reference = p_reference 
+    LIMIT 1;
+
+    IF v_tec_id IS NULL THEN
+        SET p_code=NULL; 
+        SET p_message='Transfert introuvable.';
+    ELSEIF v_statut != 'en_attente_code' THEN
+        SET p_code=NULL; 
+        SET p_message='Statut invalide.';
+    ELSE
+        UPDATE codes_validation 
+        SET statut='annule'
+        WHERE transfert_id=v_tec_id 
+        AND palier=v_palier 
+        AND statut='actif';
+
+        SET p_code=LPAD(FLOOR(RAND()*999999),6,'0');
+
+        INSERT INTO codes_validation 
+        (transfert_id,palier,code,admin_id,expire_le)
+        VALUES 
+        (v_tec_id,v_palier,p_code,p_admin_id,DATE_ADD(NOW(),INTERVAL 30 MINUTE));
+
+        SET p_message='Code généré avec succès.';
+    END IF;
+END $$
+
+
+DELIMITER ;
+
+SET FOREIGN_KEY_CHECKS = 1;

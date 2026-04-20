@@ -1,0 +1,29 @@
+bankplus/
+│
+├── config/
+│   └── connect_db.php
+│
+├── layouts/
+│   ├── sidebar.php
+│   ├── header.php
+│   └── footer.php
+│
+├── pages/
+│   ├── dashboard.php
+│   ├── transactions.php
+│   ├── transfert.php
+│   └── profil.php
+│
+├── actions/
+│   ├── transfert_action.php
+│   ├── login_action.php
+│   └── register_action.php
+│
+├── assets/
+│   ├── css/
+│   ├── js/
+│   └── images/
+│
+├── uploads/
+│
+└── index.php
